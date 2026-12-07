@@ -17,6 +17,11 @@ BASE_ALLOW={'research_brief.json','manifest.json','quality_report.json','README.
 ADDENDUM_ALLOW=BASE_ALLOW|{'industry_daily.csv'}
 GENERIC_ALLOW=BASE_ALLOW|{'late_data.csv'}
 AVAIL_ALLOW=BASE_ALLOW|{'data_availability.csv'}
+D04_ALLOW={'coverage_quality.json','source_manifest.json','stock_prediction_features.parquet',
+ 'stock_prediction_features_shsz.parquet','stock_daily.parquet','theme_index_daily.parquet',
+ 'wide_index_daily.parquet','industry_daily.parquet'}
+D04_ALLOW_BASE=D04_ALLOW-{'industry_daily.parquet'}
+MAX_ARCHIVE=8_000_000
 def hash_bytes(b):return hashlib.sha256(b).hexdigest()
 def run(args,stdin=None,timeout=90):
  p=subprocess.run(args,input=stdin,capture_output=True,timeout=timeout)
@@ -42,12 +47,15 @@ def listing(remote_path,dirs=False):
 def process(item):
  pid=item['packet_id'];assert re.fullmatch(r'[0-9a-f]{24}',pid)
  archive=ssh('GET '+pid)
- assert len(archive)==item['archive_bytes'] and len(archive)<=2_000_000
+ assert len(archive)==item['archive_bytes'] and len(archive)<=MAX_ARCHIVE
  assert hash_bytes(archive)==item['archive_sha256']
  with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as t:
   names=t.getnames();members=set(names)-{'handoff_manifest.json'}
-  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW)
+  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW,D04_ALLOW,D04_ALLOW_BASE)
   descriptor=json.load(t.extractfile('handoff_manifest.json'))
+  if members in (D04_ALLOW,D04_ALLOW_BASE):
+   assert descriptor.get('schema')=='D04_PREDICTION_PANEL_SYNC_V0.1'
+   assert re.fullmatch(r'd04_20\d{6}_[0-9a-f]{16}_v\d{2}',descriptor['package_version'])
   assert descriptor['packet_id']==pid and descriptor['drive_parent_id']==DRIVE_ROOT
   assert descriptor['package_version']==item['package_version']
   folder=descriptor['drive_study_folder']
@@ -64,6 +72,8 @@ def process(item):
    child=folder
   specs={x['name']:x for x in descriptor['files']}
   assert set(specs)==members
+  assert all(0<=x['bytes']<=3_000_000 for x in specs.values())
+  assert sum(x['bytes'] for x in specs.values())<=6_000_000
   payload={}
   for name,spec in specs.items():
    body=t.extractfile(name).read();assert len(body)==spec['bytes']
@@ -97,22 +107,49 @@ def process(item):
   files.append({'name':name,'bytes':spec['bytes'],'sha256':spec['sha256'],
                 'md5':spec['md5'],'drive_file_id':x['ID'],'parent_id':folder_id,
                 'verification':'readback_bytes_sha256'})
+ if members in (D04_ALLOW,D04_ALLOW_BASE):
+  source=json.loads(payload['source_manifest.json'])
+  assert source['version']==item['package_version']
+  published={'schema':'D04_DRIVE_ACTUAL_PUBLICATION_MANIFEST_V0.1',
+   'version':item['package_version'],'trade_date':source['date'],
+   'information_cutoff':source['information_cutoff'],
+   'server_source_manifest_sha256':hash_bytes(payload['source_manifest.json']),
+   'drive_folder_id':folder_id,'drive_folder_url':'https://drive.google.com/drive/folders/'+folder_id,
+   'published_files':files}
+  manifest_name='drive_published_manifest.json'
+  manifest_body=json.dumps(published,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
+  manifest_remote=remote+'/'+manifest_name
+  prior=[x for x in listing(remote) if x['Name']==manifest_name]
+  if prior:
+   assert len(prior)==1 and prior[0]['Size']==len(manifest_body)
+   assert hash_bytes(rclone('cat',manifest_remote))==hash_bytes(manifest_body)
+  else:
+   with tempfile.TemporaryDirectory(prefix='d04_manifest_') as d:
+    local=Path(d)/manifest_name;local.write_bytes(manifest_body)
+    rclone('copyto',str(local),manifest_remote,'--immutable')
+  manifest_meta=[x for x in listing(remote) if x['Name']==manifest_name]
+  assert len(manifest_meta)==1 and manifest_meta[0]['Size']==len(manifest_body)
+  assert hash_bytes(rclone('cat',manifest_remote))==hash_bytes(manifest_body)
+  generated_manifest={'name':manifest_name,'bytes':len(manifest_body),
+                      'sha256':hash_bytes(manifest_body),'drive_file_id':manifest_meta[0]['ID'],
+                      'parent_id':folder_id,'verification':'readback_bytes_sha256'}
  receipt={'packet_id':pid,'archive_sha256':item['archive_sha256'],
           'drive_parent_id':DRIVE_ROOT,'child_folder_id':folder_id,
           'bridge_root_id':BRIDGE_ROOT,
           'drive_study_folder':folder,'status':'SYNCED','all_files_verified':True,
           'files':files,'folder_url':'https://drive.google.com/drive/folders/'+folder_id}
+ if members in (D04_ALLOW,D04_ALLOW_BASE):receipt['drive_published_manifest']=generated_manifest
  pointer=descriptor.get('latest_pointer')
  if pointer:
   assert re.fullmatch(r'20\d{6}',pointer['date'])
   assert re.fullmatch(r'20\d{6}T\d{6}',pointer['as_of'])
-  assert pointer['kind'] in ('LATE_ADDENDUM','DAILY_BASE','AVAILABILITY_STATUS')
-  pointer_dir='gdrive:D02_latest'
+  assert pointer['kind'] in ('LATE_ADDENDUM','DAILY_BASE','AVAILABILITY_STATUS','D04_PREDICTION_PANEL')
+  pointer_dir='gdrive:D04_latest' if pointer['kind']=='D04_PREDICTION_PANEL' else 'gdrive:D02_latest'
   rclone('mkdir',pointer_dir)
-  pointer_folder=[x for x in listing('gdrive:',dirs=True) if x['Name']=='D02_latest']
+  pointer_folder=[x for x in listing('gdrive:',dirs=True) if x['Name']==pointer_dir.split(':',1)[1]]
   assert len(pointer_folder)==1 and pointer_folder[0].get('ID')
   pointer_name='LATEST_'+pointer['date']+'_'+pointer['as_of']+'_'+pid+'.json'
-  pointer_body=json.dumps({'schema':'D02_LATEST_POINTER_V1','date':pointer['date'],
+  pointer_body=json.dumps({'schema':'D04_LATEST_POINTER_V1' if pointer['kind']=='D04_PREDICTION_PANEL' else 'D02_LATEST_POINTER_V1','date':pointer['date'],
    'as_of':pointer['as_of'],'kind':pointer['kind'],'package_version':item['package_version'],
    'packet_id':pid,'folder_url':receipt['folder_url'],'folder_id':folder_id,
    'base_package_version':pointer.get('base_package_version'),
