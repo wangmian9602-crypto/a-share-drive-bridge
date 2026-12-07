@@ -16,6 +16,7 @@ BRIDGE_ROOT='1Bqe9Suo6VChCzbjTfz7x1mTmhjfbXHxA'  # rclone-created child inside D
 BASE_ALLOW={'research_brief.json','manifest.json','quality_report.json','README.txt'}
 ADDENDUM_ALLOW=BASE_ALLOW|{'industry_daily.csv'}
 GENERIC_ALLOW=BASE_ALLOW|{'late_data.csv'}
+AVAIL_ALLOW=BASE_ALLOW|{'data_availability.csv'}
 def hash_bytes(b):return hashlib.sha256(b).hexdigest()
 def run(args,stdin=None,timeout=90):
  p=subprocess.run(args,input=stdin,capture_output=True,timeout=timeout)
@@ -45,12 +46,22 @@ def process(item):
  assert hash_bytes(archive)==item['archive_sha256']
  with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as t:
   names=t.getnames();members=set(names)-{'handoff_manifest.json'}
-  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW)
+  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW)
   descriptor=json.load(t.extractfile('handoff_manifest.json'))
   assert descriptor['packet_id']==pid and descriptor['drive_parent_id']==DRIVE_ROOT
   assert descriptor['package_version']==item['package_version']
   folder=descriptor['drive_study_folder']
-  assert re.fullmatch(r'[A-Za-z0-9_\-]{10,150}',folder)
+  assert re.fullmatch(r'[A-Za-z0-9_\-/]{10,150}',folder)
+  if '/' in folder:
+   parent_name,child_name=folder.split('/')
+   assert parent_name=='D02_availability'
+   assert re.fullmatch(r'[A-Za-z0-9_\-]{10,120}',child_name)
+   rclone('mkdir','gdrive:'+parent_name)
+   parent_remote='gdrive:'+parent_name
+   child=child_name
+  else:
+   parent_remote='gdrive:'
+   child=folder
   specs={x['name']:x for x in descriptor['files']}
   assert set(specs)==members
   payload={}
@@ -58,10 +69,10 @@ def process(item):
    body=t.extractfile(name).read();assert len(body)==spec['bytes']
    assert hash_bytes(body)==spec['sha256'] and hashlib.md5(body).hexdigest()==spec['md5']
    payload[name]=body
- existing_folders=[x for x in listing('gdrive:',dirs=True) if x['Name']==folder]
+ existing_folders=[x for x in listing(parent_remote,dirs=True) if x['Name']==child]
  if len(existing_folders)>1:raise RuntimeError('DUPLICATE_STUDY_FOLDERS')
  if not existing_folders:rclone('mkdir','gdrive:'+folder)
- folder_meta=[x for x in listing('gdrive:',dirs=True) if x['Name']==folder]
+ folder_meta=[x for x in listing(parent_remote,dirs=True) if x['Name']==child]
  assert len(folder_meta)==1 and folder_meta[0].get('ID')
  folder_id=folder_meta[0]['ID'];remote='gdrive:'+folder
  existing=listing(remote)
