@@ -56,5 +56,15 @@ jobs:
           assert len(matches)==1 and matches[0].get('ID')
           print(json.dumps({'bridge_owned_inbox_id':matches[0]['ID'],
                             'bridge_owned_inbox_count':len(matches)}))
+          cfg.set('gdrive','root_folder_id',matches[0]['ID'])
+          with config.open('w') as f:cfg.write(f)
+          config.chmod(0o600)
+          probe_files=json.loads(subprocess.check_output(
+              ['rclone','--config',str(config),'lsjson','gdrive:',
+               '--files-only','--max-depth','1'],timeout=90))
+          print(json.dumps({'bridge_owned_inbox_file_count':len(probe_files),
+                            'connector_upload_visible':any(
+                                x.get('ID')=='1wwqRjJ20DolwtY5lTfR2jGgD1Nmnh8yf'
+                                for x in probe_files)}))
           PY
 
