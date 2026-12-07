@@ -5,7 +5,7 @@ separate rclone Google Drive OAuth config. Never prints either secret.
 """
 from __future__ import annotations
 from pathlib import Path
-import os,sys,json,subprocess,hashlib,tarfile,io,tempfile,configparser,re
+import os,sys,json,subprocess,hashlib,tarfile,io,tempfile,configparser,re,time
 
 SERVER=os.environ.get('BRIDGE_SERVER','124.220.28.2')
 SSH_KEY=Path(os.environ['BRIDGE_SSH_KEY_PATH'])
@@ -41,9 +41,14 @@ def run(args,stdin=None,timeout=90):
   raise RuntimeError('COMMAND_FAILED_'+str(p.returncode)+'_'+args[0]+'_'+diagnosis)
  return p.stdout
 def ssh(command,stdin=None):
- return run(['ssh','-i',str(SSH_KEY),'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
+ args=['ssh','-i',str(SSH_KEY),'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
              '-o','UserKnownHostsFile='+str(KNOWN_HOSTS),'-o','ConnectTimeout=12',
-             'ubuntu@'+SERVER,command],stdin,timeout=90)
+             'ubuntu@'+SERVER,command]
+ for attempt in range(4):
+  try:return run(args,stdin,timeout=90)
+  except RuntimeError as error:
+   if not str(error).startswith('COMMAND_FAILED_255_ssh_') or attempt==3:raise
+   time.sleep((3,6,12)[attempt])
 def rclone(*args):
  return run(['rclone','--config',str(RCLONE_CONFIG),*args],timeout=120)
 def check_config():
