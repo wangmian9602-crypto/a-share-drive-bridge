@@ -1,0 +1,43 @@
+name: D02 verified Drive bridge
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d02-drive-bridge
+  cancel-in-progress: false
+
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      D02_BRIDGE_SSH_KEY: ${{ secrets.D02_BRIDGE_SSH_KEY }}
+      D02_RCLONE_CONFIG_B64: ${{ secrets.D02_RCLONE_CONFIG_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install rclone in ephemeral runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rclone
+      - name: Prepare isolated credentials without logging them
+        run: |
+          python3 - <<'PY'
+          import os,base64,pathlib,shutil
+          if not os.environ.get('D02_BRIDGE_SSH_KEY') or not os.environ.get('D02_RCLONE_CONFIG_B64'):
+              raise SystemExit('Required bridge secrets are not configured')
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'a_share_bridge'
+          root.mkdir(mode=0o700,exist_ok=True)
+          key=root/'id_ed25519';key.write_text(os.environ['D02_BRIDGE_SSH_KEY']);key.chmod(0o600)
+          config=root/'rclone.conf';config.write_bytes(base64.b64decode(os.environ['D02_RCLONE_CONFIG_B64']));config.chmod(0o600)
+          known=root/'known_hosts';shutil.copyfile('bridge_known_hosts',known);known.chmod(0o600)
+          with open(os.environ['GITHUB_ENV'],'a') as env:
+              env.write('BRIDGE_SSH_KEY_PATH='+str(key)+'\n')
+              env.write('BRIDGE_KNOWN_HOSTS_PATH='+str(known)+'\n')
+              env.write('RCLONE_CONFIG_PATH='+str(config)+'\n')
+          PY
+      - name: Fetch only allowlisted packs and verify Drive readback
+        run: python3 github_drive_worker.py
