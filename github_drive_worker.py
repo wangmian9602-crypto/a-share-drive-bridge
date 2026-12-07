@@ -25,7 +25,20 @@ MAX_ARCHIVE=8_000_000
 def hash_bytes(b):return hashlib.sha256(b).hexdigest()
 def run(args,stdin=None,timeout=90):
  p=subprocess.run(args,input=stdin,capture_output=True,timeout=timeout)
- if p.returncode:raise RuntimeError('COMMAND_FAILED_'+str(p.returncode)+'_'+args[0])
+ if p.returncode:
+  diagnosis='OTHER'
+  if args[0]=='ssh':
+   err=p.stderr.decode('utf-8',errors='replace')
+   for marker,code in [('ARCHIVE_SIZE_MISMATCH','ARCHIVE_SIZE_MISMATCH'),
+    ('ARCHIVE_SHA_MISMATCH','ARCHIVE_SHA_MISMATCH'),
+    ('PACKET_NOT_FOUND','PACKET_NOT_FOUND'),
+    ('Permission denied','SSH_AUTH_DENIED'),
+    ('Host key verification failed','HOST_KEY_MISMATCH'),
+    ('No such file or directory','REMOTE_PATH_MISSING'),
+    ('OperationalError','QUEUE_DB_ERROR'),
+    ('ValueError','REMOTE_VALUE_ERROR')]:
+    if marker in err:diagnosis=code;break
+  raise RuntimeError('COMMAND_FAILED_'+str(p.returncode)+'_'+args[0]+'_'+diagnosis)
  return p.stdout
 def ssh(command,stdin=None):
  return run(['ssh','-i',str(SSH_KEY),'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
