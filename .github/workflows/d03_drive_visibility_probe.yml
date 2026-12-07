@@ -43,5 +43,18 @@ jobs:
                             'connector_created_sample_visible':any(
                               x.get('ID')=='1Q6PZlFcBMl7NlNif0x5edzDOhAE17w9S'
                               for x in rows)}))
+          cfg.set('gdrive','root_folder_id','1Bqe9Suo6VChCzbjTfz7x1mTmhjfbXHxA')
+          with config.open('w') as f:cfg.write(f)
+          config.chmod(0o600)
+          subprocess.run(['rclone','--config',str(config),'mkdir',
+                          'gdrive:D03_request_inbox_v01'],check=True,
+                         capture_output=True,timeout=90)
+          folders=json.loads(subprocess.check_output(
+              ['rclone','--config',str(config),'lsjson','gdrive:',
+               '--dirs-only','--max-depth','1'],timeout=90))
+          matches=[x for x in folders if x.get('Name')=='D03_request_inbox_v01']
+          assert len(matches)==1 and matches[0].get('ID')
+          print(json.dumps({'bridge_owned_inbox_id':matches[0]['ID'],
+                            'bridge_owned_inbox_count':len(matches)}))
           PY
 
