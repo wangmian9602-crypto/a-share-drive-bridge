@@ -66,7 +66,7 @@ def process(item):
    matches=[x for x in existing if x['Name']==name]
    if matches:
     x=matches[0]
-    if x.get('Size')!=len(body) or x.get('Hashes',{}).get('MD5','').lower()!=specs[name]['md5']:
+    if x.get('Size')!=len(body) or hash_bytes(rclone('cat',remote+'/'+name))!=specs[name]['sha256']:
      raise RuntimeError('REMOTE_NAME_CONTENT_CONFLICT')
     continue
    local=Path(directory)/name;local.write_bytes(body)
@@ -77,9 +77,10 @@ def process(item):
  for name,spec in specs.items():
   x=by_name[name]
   assert x.get('ID') and x.get('Size')==spec['bytes']
-  assert x.get('Hashes',{}).get('MD5','').lower()==spec['md5']
+  assert hash_bytes(rclone('cat',remote+'/'+name))==spec['sha256']
   files.append({'name':name,'bytes':spec['bytes'],'sha256':spec['sha256'],
-                'md5':spec['md5'],'drive_file_id':x['ID'],'parent_id':folder_id})
+                'md5':spec['md5'],'drive_file_id':x['ID'],'parent_id':folder_id,
+                'verification':'readback_bytes_sha256'})
  receipt={'packet_id':pid,'archive_sha256':item['archive_sha256'],
           'drive_parent_id':DRIVE_ROOT,'bridge_root_id':BRIDGE_ROOT,'child_folder_id':folder_id,
           'drive_study_folder':folder,'status':'SYNCED','all_files_verified':True,
