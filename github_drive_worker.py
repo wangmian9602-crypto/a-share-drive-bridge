@@ -11,6 +11,7 @@ SSH_KEY=Path(os.environ['BRIDGE_SSH_KEY_PATH'])
 KNOWN_HOSTS=Path(os.environ['BRIDGE_KNOWN_HOSTS_PATH'])
 RCLONE_CONFIG=Path(os.environ['RCLONE_CONFIG_PATH'])
 DRIVE_ROOT='1w5ezNUmgrBpX6XvDXlGyRx0Vm1dWcOmw'
+BRIDGE_ROOT='1Bqe9Suo6VChCzbjTfz7x1mTmhjfbXHxA'
 ALLOW={'research_brief.json','manifest.json','quality_report.json','README.txt'}
 def hash_bytes(b):return hashlib.sha256(b).hexdigest()
 def run(args,stdin=None,timeout=90):
@@ -28,7 +29,7 @@ def check_config():
  assert SSH_KEY.stat().st_mode & 0o077==0
  cfg=configparser.RawConfigParser();cfg.read(RCLONE_CONFIG)
  assert cfg.has_section('gdrive') and cfg.get('gdrive','type')=='drive'
- assert cfg.get('gdrive','root_folder_id')==DRIVE_ROOT
+ assert cfg.get('gdrive','root_folder_id')==BRIDGE_ROOT
  assert cfg.has_option('gdrive','token')
 def listing(remote_path,dirs=False):
  flags=['--dirs-only'] if dirs else ['--files-only','--hash']
@@ -80,7 +81,7 @@ def process(item):
   files.append({'name':name,'bytes':spec['bytes'],'sha256':spec['sha256'],
                 'md5':spec['md5'],'drive_file_id':x['ID'],'parent_id':folder_id})
  receipt={'packet_id':pid,'archive_sha256':item['archive_sha256'],
-          'drive_parent_id':DRIVE_ROOT,'child_folder_id':folder_id,
+          'drive_parent_id':DRIVE_ROOT,'bridge_root_id':BRIDGE_ROOT,'child_folder_id':folder_id,
           'drive_study_folder':folder,'status':'SYNCED','all_files_verified':True,
           'files':files,'folder_url':'https://drive.google.com/drive/folders/'+folder_id}
  result=json.loads(ssh('ACK '+pid,json.dumps(receipt,sort_keys=True,separators=(',',':')).encode()))
