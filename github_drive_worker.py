@@ -15,6 +15,7 @@ DRIVE_ROOT='1w5ezNUmgrBpX6XvDXlGyRx0Vm1dWcOmw'
 BRIDGE_ROOT='1Bqe9Suo6VChCzbjTfz7x1mTmhjfbXHxA'  # rclone-created child inside DRIVE_ROOT
 BASE_ALLOW={'research_brief.json','manifest.json','quality_report.json','README.txt'}
 ADDENDUM_ALLOW=BASE_ALLOW|{'industry_daily.csv'}
+GENERIC_ALLOW=BASE_ALLOW|{'late_data.csv'}
 def hash_bytes(b):return hashlib.sha256(b).hexdigest()
 def run(args,stdin=None,timeout=90):
  p=subprocess.run(args,input=stdin,capture_output=True,timeout=timeout)
@@ -44,7 +45,7 @@ def process(item):
  assert hash_bytes(archive)==item['archive_sha256']
  with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as t:
   names=t.getnames();members=set(names)-{'handoff_manifest.json'}
-  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW)
+  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW)
   descriptor=json.load(t.extractfile('handoff_manifest.json'))
   assert descriptor['packet_id']==pid and descriptor['drive_parent_id']==DRIVE_ROOT
   assert descriptor['package_version']==item['package_version']
