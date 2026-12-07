@@ -106,7 +106,7 @@ def process(item):
  if pointer:
   assert re.fullmatch(r'20\d{6}',pointer['date'])
   assert re.fullmatch(r'20\d{6}T\d{6}',pointer['as_of'])
-  assert pointer['kind'] in ('LATE_ADDENDUM','DAILY_BASE')
+  assert pointer['kind'] in ('LATE_ADDENDUM','DAILY_BASE','AVAILABILITY_STATUS')
   pointer_dir='gdrive:D02_latest'
   rclone('mkdir',pointer_dir)
   pointer_folder=[x for x in listing('gdrive:',dirs=True) if x['Name']=='D02_latest']
