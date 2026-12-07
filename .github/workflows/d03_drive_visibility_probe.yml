@@ -1,0 +1,47 @@
+name: D03 Drive request visibility probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      D02_RCLONE_CONFIG_B64: ${{ secrets.D02_RCLONE_CONFIG_B64 }}
+    steps:
+      - name: Install rclone
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rclone
+      - name: Test only the request folder and one known sample
+        run: |
+          python3 - <<'PY'
+          import base64,configparser,json,os,pathlib,subprocess
+          secret=os.environ.get('D02_RCLONE_CONFIG_B64')
+          if not secret:raise SystemExit('RCLONE_CONFIG_NOT_SET')
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'d03_visibility'
+          root.mkdir(mode=0o700,exist_ok=True)
+          config=root/'rclone.conf'
+          config.write_bytes(base64.b64decode(secret));config.chmod(0o600)
+          cfg=configparser.RawConfigParser();cfg.read(config)
+          assert cfg.has_section('gdrive') and cfg.get('gdrive','type')=='drive'
+          cfg.set('gdrive','root_folder_id','1F6WgS5XBwXJDXWhnMlLnDvEFVkwzeR19')
+          with config.open('w') as f:cfg.write(f)
+          config.chmod(0o600)
+          p=subprocess.run(['rclone','--config',str(config),'lsjson','gdrive:',
+                            '--files-only','--max-depth','1'],capture_output=True,text=True,timeout=90)
+          if p.returncode:
+              print(json.dumps({'probe':'RCLONE_FAILED','exit':p.returncode,
+                                'error_class':'FOLDER_NOT_ACCESSIBLE_OR_API_ERROR'}))
+              raise SystemExit(1)
+          rows=json.loads(p.stdout)
+          print(json.dumps({'probe':'OK','visible_file_count':len(rows),
+                            'connector_created_sample_visible':any(
+                              x.get('ID')=='1Q6PZlFcBMl7NlNif0x5edzDOhAE17w9S'
+                              for x in rows)}))
+          PY
+
