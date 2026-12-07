@@ -2,6 +2,10 @@ name: D02 verified Drive bridge
 
 on:
   workflow_dispatch:
+  schedule:
+    # UTC: Beijing 07:17/47, 08:17/47, and 15:17/47 through 23:17/47.
+    # Timed compensation only; the worker exits cleanly when the queue is empty.
+    - cron: '17,47 0,7-15,23 * * *'
 
 permissions:
   contents: read
