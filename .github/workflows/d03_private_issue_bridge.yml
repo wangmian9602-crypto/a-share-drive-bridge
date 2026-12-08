@@ -1,0 +1,26 @@
+name: D03 private research request bridge
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/10 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d03-private-issue-bridge
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      D03_PRIVATE_ISSUES_TOKEN: ${{ secrets.D03_PRIVATE_ISSUES_TOKEN }}
+      D02_BRIDGE_SSH_KEY: ${{ secrets.D02_BRIDGE_SSH_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submit only author-checked bounded private requests
+        run: python3 github_private_issue_worker.py
+
