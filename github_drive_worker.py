@@ -72,11 +72,22 @@ def normalize_as_of(value):
  return parsed.astimezone(timezone(timedelta(hours=8))).strftime('%Y%m%dT%H%M%S')
 
 def ordered_packets(packets):
- def key(x):
-  version=x['package_version'];day=re.search(r'20[0-9]{6}',version)
-  # Publish existing versions in order within a family; no raw data filtering.
-  family=0 if version.startswith('d04_') else 1 if version.endswith('_master_v02') else 2
-  return (-(int(day.group()) if day else 0),family,packets.index(x))
+ def trade_day(item):
+  match=re.search(r'20[0-9]{6}',item['package_version'])
+  return int(match.group()) if match else 0
+ def panel_version(item):
+  match=re.search(r'_v([0-9]{2})$',item['package_version'])
+  return int(match.group(1)) if match else 0
+ newest={}
+ for item in packets:
+  if item['package_version'].startswith('d04_'):
+   day=trade_day(item);newest[day]=max(newest.get(day,0),panel_version(item))
+ def key(item):
+  version=item['package_version'];day=trade_day(item)
+  family=(0 if version.startswith('d04_') and panel_version(item)==newest.get(day) else
+          1 if version.endswith('_master_v02') else
+          2 if version.startswith('d04_') else 3)
+  return (-day,family,packets.index(item))
  return sorted(packets,key=key)
 
 def choose_folder(folder,pid,specs):
@@ -240,9 +251,12 @@ def traceback_chain(error):
   tb=tb.tb_next
 
 def main():
- check_config();pending=ordered_packets(json.loads(ssh('LIST'))['packets'])[:12];out=[]
+ check_config();pending=ordered_packets(json.loads(ssh('LIST'))['packets'])[:12];out=[];started=time.monotonic()
  for item in pending:
-  try:out.append(process(item))
+  if time.monotonic()-started>480:break
+  print(json.dumps({'packet_id':item['packet_id'],'publication_state':'STARTED','package_version':item['package_version']}),flush=True)
+  try:
+   value=process(item);out.append(value);print(json.dumps(value),flush=True)
   except Exception as e:
    out.append({'packet_id':item.get('packet_id'),'status':'FAILED_RETRY_PENDING','error_type':type(e).__name__,
                'error_code':str(e)[:100] if str(e).startswith(('COMMAND_FAILED_','REMOTE_','DUPLICATE_')) else 'WORKER_STEP_FAILED',
