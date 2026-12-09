@@ -6,6 +6,7 @@ separate rclone Google Drive OAuth config. Never prints either secret.
 from __future__ import annotations
 from pathlib import Path
 import os,sys,json,subprocess,hashlib,tarfile,io,tempfile,configparser,re,time
+from datetime import datetime,timezone,timedelta
 
 SERVER=os.environ.get('BRIDGE_SERVER','124.220.28.2')
 SSH_KEY=Path(os.environ['BRIDGE_SSH_KEY_PATH'])
@@ -62,6 +63,49 @@ def check_config():
 def listing(remote_path,dirs=False):
  flags=['--dirs-only'] if dirs else ['--files-only','--hash']
  return json.loads(rclone('lsjson',remote_path,*flags))
+def normalize_as_of(value):
+ if re.fullmatch(r'20[0-9]{6}T[0-9]{6}',str(value)):
+  datetime.strptime(value,'%Y%m%dT%H%M%S')
+  return value
+ parsed=datetime.fromisoformat(value)
+ if parsed.tzinfo is None:raise ValueError('POINTER_TIMEZONE_REQUIRED')
+ return parsed.astimezone(timezone(timedelta(hours=8))).strftime('%Y%m%dT%H%M%S')
+
+def ordered_packets(packets):
+ def key(x):
+  version=x['package_version'];day=re.search(r'20[0-9]{6}',version)
+  # Publish existing versions in order within a family; no raw data filtering.
+  family=0 if version.startswith('d04_') else 1 if version.endswith('_master_v02') else 2
+  return (-(int(day.group()) if day else 0),family,packets.index(x))
+ return sorted(packets,key=key)
+
+def choose_folder(folder,pid,specs):
+ parent_name,child=folder.split('/') if '/' in folder else ('',folder)
+ parent_remote='gdrive:'+parent_name if parent_name else 'gdrive:'
+ if parent_name:rclone('mkdir',parent_remote)
+ for attempt in range(2):
+  relative=(parent_name+'/' if parent_name else '')+child
+  folders=[x for x in listing(parent_remote,dirs=True) if x['Name']==child]
+  if len(folders)>1:
+   conflict=True;existing=[]
+  elif not folders:
+   rclone('mkdir','gdrive:'+relative)
+   folders=[x for x in listing(parent_remote,dirs=True) if x['Name']==child]
+   if len(folders)!=1 or not folders[0].get('ID'):raise RuntimeError('REMOTE_FOLDER_CREATE_UNVERIFIED')
+   return relative,folders[0]['ID'],[],attempt>0
+  else:
+   existing=listing('gdrive:'+relative)
+   conflict=len({x['Name'] for x in existing})!=len(existing)
+   for x in existing:
+    spec=specs.get(x['Name'])
+    if spec and (x.get('Size')!=spec['bytes'] or hash_bytes(rclone('cat','gdrive:'+relative+'/'+x['Name']))!=spec['sha256']):
+     conflict=True;break
+   if not conflict:return relative,folders[0]['ID'],existing,attempt>0
+  if attempt==0:
+   child=child[:96]+'__pkt_'+pid
+  else:raise RuntimeError('REMOTE_PACKET_REVISION_CONFLICT')
+ raise RuntimeError('REMOTE_FOLDER_SELECTION_FAILED')
+
 def process(item):
  pid=item['packet_id'];assert re.fullmatch(r'[0-9a-f]{24}',pid)
  archive=ssh('GET '+pid)
@@ -69,6 +113,7 @@ def process(item):
  assert hash_bytes(archive)==item['archive_sha256']
  with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as t:
   names=t.getnames();members=set(names)-{'handoff_manifest.json'}
+  assert all(x.isfile() for x in t.getmembers())
   assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW,D04_ALLOW,D04_ALLOW_BASE)
   descriptor=json.load(t.extractfile('handoff_manifest.json'))
   if members in (D04_ALLOW,D04_ALLOW_BASE):
@@ -97,14 +142,9 @@ def process(item):
    body=t.extractfile(name).read();assert len(body)==spec['bytes']
    assert hash_bytes(body)==spec['sha256'] and hashlib.md5(body).hexdigest()==spec['md5']
    payload[name]=body
- existing_folders=[x for x in listing(parent_remote,dirs=True) if x['Name']==child]
- if len(existing_folders)>1:raise RuntimeError('DUPLICATE_STUDY_FOLDERS')
- if not existing_folders:rclone('mkdir','gdrive:'+folder)
- folder_meta=[x for x in listing(parent_remote,dirs=True) if x['Name']==child]
- assert len(folder_meta)==1 and folder_meta[0].get('ID')
- folder_id=folder_meta[0]['ID'];remote='gdrive:'+folder
- existing=listing(remote)
- if len({x['Name'] for x in existing})!=len(existing):raise RuntimeError('DUPLICATE_REMOTE_FILENAMES')
+ original_folder=folder
+ folder,folder_id,existing,delivery_revision=choose_folder(folder,pid,specs)
+ remote='gdrive:'+folder
  with tempfile.TemporaryDirectory(prefix='a_share_bridge_') as directory:
   for name,body in payload.items():
    matches=[x for x in existing if x['Name']==name]
@@ -156,19 +196,20 @@ def process(item):
           'bridge_root_id':BRIDGE_ROOT,
           'drive_study_folder':folder,'status':'SYNCED','all_files_verified':True,
           'files':files,'folder_url':'https://drive.google.com/drive/folders/'+folder_id}
+ if delivery_revision:receipt['delivery_revision']={'reason':'PRESERVED_EXISTING_FOLDER_CONTENT','original_folder':original_folder,'actual_folder':folder,'packet_id':pid}
  if members in (D04_ALLOW,D04_ALLOW_BASE):receipt['drive_published_manifest']=generated_manifest
  pointer=descriptor.get('latest_pointer')
  if pointer:
   assert re.fullmatch(r'20\d{6}',pointer['date'])
-  assert re.fullmatch(r'20\d{6}T\d{6}',pointer['as_of'])
-  assert pointer['kind'] in ('LATE_ADDENDUM','DAILY_BASE','AVAILABILITY_STATUS','D04_PREDICTION_PANEL')
+  normalized_as_of=normalize_as_of(pointer['as_of'])
+  assert pointer['kind'] in ('LATE_ADDENDUM','DAILY_BASE','AVAILABILITY_STATUS','D04_PREDICTION_PANEL','MORNING_FACT_PACK')
   pointer_dir='gdrive:D04_latest' if pointer['kind']=='D04_PREDICTION_PANEL' else 'gdrive:D02_latest'
   rclone('mkdir',pointer_dir)
   pointer_folder=[x for x in listing('gdrive:',dirs=True) if x['Name']==pointer_dir.split(':',1)[1]]
   assert len(pointer_folder)==1 and pointer_folder[0].get('ID')
-  pointer_name='LATEST_'+pointer['date']+'_'+pointer['as_of']+'_'+pid+'.json'
+  pointer_name='LATEST_'+pointer['date']+'_'+normalized_as_of+'_'+pid+'.json'
   pointer_body=json.dumps({'schema':'D04_LATEST_POINTER_V1' if pointer['kind']=='D04_PREDICTION_PANEL' else 'D02_LATEST_POINTER_V1','date':pointer['date'],
-   'as_of':pointer['as_of'],'kind':pointer['kind'],'package_version':item['package_version'],
+   'as_of':normalized_as_of,'kind':pointer['kind'],'package_version':item['package_version'],
    'packet_id':pid,'folder_url':receipt['folder_url'],'folder_id':folder_id,
    'base_package_version':pointer.get('base_package_version'),
    'base_folder_url':pointer.get('base_folder_url'),
@@ -192,14 +233,22 @@ def process(item):
  result=json.loads(ssh('ACK '+pid,json.dumps(receipt,sort_keys=True,separators=(',',':')).encode()))
  assert result['status'] in ('RECEIPT_STORED_FOR_RECONCILIATION','EXISTING_IDENTICAL_RECEIPT')
  return {'packet_id':pid,'status':'SYNCED_RECEIPT_STORED','file_n':len(files),'folder_url':receipt['folder_url']}
+def traceback_chain(error):
+ tb=error.__traceback__
+ while tb:
+  yield tb
+  tb=tb.tb_next
+
 def main():
- check_config();pending=json.loads(ssh('LIST'))['packets'][:5];out=[]
+ check_config();pending=ordered_packets(json.loads(ssh('LIST'))['packets'])[:12];out=[]
  for item in pending:
   try:out.append(process(item))
   except Exception as e:
    out.append({'packet_id':item.get('packet_id'),'status':'FAILED_RETRY_PENDING','error_type':type(e).__name__,
-               'error_code':str(e)[:100] if str(e).startswith(('COMMAND_FAILED_','REMOTE_','DUPLICATE_')) else 'WORKER_STEP_FAILED'})
+               'error_code':str(e)[:100] if str(e).startswith(('COMMAND_FAILED_','REMOTE_','DUPLICATE_')) else 'WORKER_STEP_FAILED',
+               'failed_line':max((tb.tb_lineno for tb in traceback_chain(e)),default=None)})
  print(json.dumps({'processed':len(out),'results':out},ensure_ascii=False))
  if any(x['status']=='FAILED_RETRY_PENDING' for x in out):raise SystemExit(1)
 if __name__=='__main__':main()
+
 
