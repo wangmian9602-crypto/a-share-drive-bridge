@@ -22,6 +22,12 @@ D04_ALLOW={'coverage_quality.json','source_manifest.json','stock_prediction_feat
  'stock_prediction_features_shsz.parquet','stock_daily.parquet','theme_index_daily.parquet',
  'wide_index_daily.parquet','industry_daily.parquet'}
 D04_ALLOW_BASE=D04_ALLOW-{'industry_daily.parquet'}
+# Compact derived exam artifacts, isolated from the general publication root.
+EXAM_SCORE_ALLOW=BASE_ALLOW|{'per_stock.csv','account_paths.json','decision_difference.json','score_report.json','tool_code_sha256.json'}
+EXAM_ISSUE_ALLOW=BASE_ALLOW|{'common_facts.json','financial_coverage.json'}
+EXAM_SUPPLEMENT_ALLOW=BASE_ALLOW|{'common_supplement.json'}
+EXAM_ROOT='1F3GAU_d0cV1KKFEFcVz8ma3LNK8UXmOT'
+ACTIVE_ROOT_OVERRIDE=None
 MAX_ARCHIVE=8_000_000
 def hash_bytes(b):return hashlib.sha256(b).hexdigest()
 def run(args,stdin=None,timeout=90):
@@ -51,7 +57,7 @@ def ssh(command,stdin=None):
    if not str(error).startswith('COMMAND_FAILED_255_ssh_') or attempt==3:raise
    time.sleep((3,6,12)[attempt])
 def rclone(*args):
- return run(['rclone','--config',str(RCLONE_CONFIG),*args],timeout=120)
+ return run(['rclone','--config',str(RCLONE_CONFIG),*(['--drive-root-folder-id',ACTIVE_ROOT_OVERRIDE] if ACTIVE_ROOT_OVERRIDE else []),*args],timeout=120)
 def check_config():
  assert SSH_KEY.is_file() and KNOWN_HOSTS.is_file() and RCLONE_CONFIG.is_file()
  assert SSH_KEY.stat().st_mode & 0o077==0
@@ -118,6 +124,8 @@ def choose_folder(folder,pid,specs):
  raise RuntimeError('REMOTE_FOLDER_SELECTION_FAILED')
 
 def process(item):
+ global ACTIVE_ROOT_OVERRIDE
+ ACTIVE_ROOT_OVERRIDE=None
  pid=item['packet_id'];assert re.fullmatch(r'[0-9a-f]{24}',pid)
  archive=ssh('GET '+pid)
  assert len(archive)==item['archive_bytes'] and len(archive)<=MAX_ARCHIVE
@@ -125,12 +133,18 @@ def process(item):
  with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as t:
   names=t.getnames();members=set(names)-{'handoff_manifest.json'}
   assert all(x.isfile() for x in t.getmembers())
-  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW,D04_ALLOW,D04_ALLOW_BASE)
+  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW,D04_ALLOW,D04_ALLOW_BASE,EXAM_SCORE_ALLOW,EXAM_ISSUE_ALLOW,EXAM_SUPPLEMENT_ALLOW)
   descriptor=json.load(t.extractfile('handoff_manifest.json'))
+  if members in (EXAM_SCORE_ALLOW,EXAM_ISSUE_ALLOW,EXAM_SUPPLEMENT_ALLOW):
+   assert descriptor.get('schema')=='EXAM_AUTOMATION_SYNC_V0.1.1'
+   assert re.fullmatch(r'exam_20\d{6}_[0-9a-f]{20}',descriptor['package_version'])
+   assert descriptor.get('access_class')=='reviewer_only'
+   assert descriptor['drive_parent_id']==EXAM_ROOT
+   ACTIVE_ROOT_OVERRIDE=EXAM_ROOT
   if members in (D04_ALLOW,D04_ALLOW_BASE):
    assert descriptor.get('schema')=='D04_PREDICTION_PANEL_SYNC_V0.1'
    assert re.fullmatch(r'd04_20\d{6}_[0-9a-f]{16}_v\d{2}',descriptor['package_version'])
-  assert descriptor['packet_id']==pid and descriptor['drive_parent_id']==DRIVE_ROOT
+  assert descriptor['packet_id']==pid and descriptor['drive_parent_id']==(EXAM_ROOT if ACTIVE_ROOT_OVERRIDE else DRIVE_ROOT)
   assert descriptor['package_version']==item['package_version']
   folder=descriptor['drive_study_folder']
   assert re.fullmatch(r'[A-Za-z0-9_\-/]{10,150}',folder)
@@ -203,7 +217,7 @@ def process(item):
                       'sha256':hash_bytes(manifest_body),'drive_file_id':manifest_meta[0]['ID'],
                       'parent_id':folder_id,'verification':'readback_bytes_sha256'}
  receipt={'packet_id':pid,'archive_sha256':item['archive_sha256'],
-          'drive_parent_id':DRIVE_ROOT,'child_folder_id':folder_id,
+          'drive_parent_id':descriptor['drive_parent_id'],'child_folder_id':folder_id,
           'bridge_root_id':BRIDGE_ROOT,
           'drive_study_folder':folder,'status':'SYNCED','all_files_verified':True,
           'files':files,'folder_url':'https://drive.google.com/drive/folders/'+folder_id}
