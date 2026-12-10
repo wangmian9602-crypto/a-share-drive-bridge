@@ -265,7 +265,8 @@ def traceback_chain(error):
   tb=tb.tb_next
 
 def main():
- check_config();pending=ordered_packets(json.loads(ssh('LIST'))['packets'])[:12];out=[];started=time.monotonic()
+ check_config()
+ pending=ordered_packets(json.loads(ssh('LIST'))['packets'])[:12];out=[];started=time.monotonic()
  for item in pending:
   if time.monotonic()-started>480:break
   print(json.dumps({'packet_id':item['packet_id'],'publication_state':'STARTED','package_version':item['package_version']}),flush=True)
@@ -275,8 +276,15 @@ def main():
    out.append({'packet_id':item.get('packet_id'),'status':'FAILED_RETRY_PENDING','error_type':type(e).__name__,
                'error_code':str(e)[:100] if str(e).startswith(('COMMAND_FAILED_','REMOTE_','DUPLICATE_')) else 'WORKER_STEP_FAILED',
                'failed_line':max((tb.tb_lineno for tb in traceback_chain(e)),default=None)})
+ if time.monotonic()-started<480:
+  try:
+   import external_drive_query_worker
+   print(json.dumps(external_drive_query_worker.poll(sys.modules[__name__])),flush=True)
+  except Exception as error:
+   print(json.dumps({'external_query_status':'BLOCKED','error_type':type(error).__name__}),flush=True)
  print(json.dumps({'processed':len(out),'results':out},ensure_ascii=False))
  if any(x['status']=='FAILED_RETRY_PENDING' for x in out):raise SystemExit(1)
 if __name__=='__main__':main()
+
 
 

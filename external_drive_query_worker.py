@@ -4,7 +4,7 @@ No permission creation/update, OAuth scope change, repo access, arbitrary comman
 or client-selected output folder is supported. Run in the existing ephemeral
 publisher; credentials remain in that runner and are never returned or logged.
 """
-import configparser,hashlib,json,re,tempfile,time,urllib.parse,urllib.request
+import configparser,hashlib,json,re,tempfile,time,urllib.error,urllib.parse,urllib.request
 from pathlib import Path
 API='https://www.googleapis.com/drive/v3/files'
 def canon(v):return json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
@@ -82,13 +82,16 @@ def publish(bridge,profile,job,files):
  return {'folder_id':folderid,'folder_url':'https://drive.google.com/drive/folders/'+folderid,'files':records,'all_files_verified':True}
 def poll(bridge,preflight_only=False):
  profiles=json.loads(bridge.ssh('EXTERNAL_PROFILES'))['profiles'];results=[]
+ deadline=time.monotonic()+180;new_jobs=0
  for profile in profiles:
+  if time.monotonic()>deadline:break
   started=time.monotonic();pid=profile['profile_id']
   try:
    profile_preflight(bridge,profile)
    if preflight_only:results.append({'profile_id':pid,'status':'AUTHORIZED_WITH_EXISTING_SCOPE'});continue
    entries=list_requests(bridge,profile['folder_id'])
-   for item in entries[:5]:
+   for item in sorted(entries,key=lambda x:x['modifiedTime'],reverse=True)[:20]:
+    if time.monotonic()>deadline or new_jobs>=2:break
     raw,request=read_request(bridge,item);job=sha((item['id']+sha(raw)).encode())[:24]
     bridge.ACTIVE_ROOT_OVERRIDE=profile['folder_id']
     dirs=json.loads(bridge.rclone('lsjson','gdrive:','--dirs-only'))
@@ -108,6 +111,7 @@ def poll(bridge,preflight_only=False):
       'identity_boundary':'server-registered folder; same Google owner does not prove separate model identity'}
     receipt=publish(bridge,profile,job,{'request.json':raw,'result.json':body,'manifest.json':canon(manifest)})
     publish(bridge,profile,job,{'receipt.json':canon(receipt)})
+    new_jobs+=1
     results.append({'profile_id':pid,'job':job,'status':'PUBLISHED_AND_READBACK_VERIFIED','file_count':3,
                     'elapsed_seconds':round(time.monotonic()-started,3)})
   except Exception as e:
