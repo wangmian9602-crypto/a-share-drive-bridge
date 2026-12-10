@@ -57,7 +57,7 @@ def ssh(command,stdin=None):
    if not str(error).startswith('COMMAND_FAILED_255_ssh_') or attempt==3:raise
    time.sleep((3,6,12)[attempt])
 def rclone(*args):
- return run(['rclone','--config',str(RCLONE_CONFIG),*(['--drive-root-folder-id',ACTIVE_ROOT_OVERRIDE] if ACTIVE_ROOT_OVERRIDE else []),*args],timeout=120)
+ return run(['rclone','--config',str(RCLONE_CONFIG),*(['--drive-root-folder-id',ACTIVE_ROOT_OVERRIDE] if ACTIVE_ROOT_OVERRIDE else []),*args],timeout=360 if ACTIVE_ROOT_OVERRIDE else 120)
 def check_config():
  assert SSH_KEY.is_file() and KNOWN_HOSTS.is_file() and RCLONE_CONFIG.is_file()
  assert SSH_KEY.stat().st_mode & 0o077==0
