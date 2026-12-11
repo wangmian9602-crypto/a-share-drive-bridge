@@ -26,6 +26,11 @@ D04_ALLOW_BASE=D04_ALLOW-{'industry_daily.parquet'}
 EXAM_SCORE_ALLOW=BASE_ALLOW|{'per_stock.csv','account_paths.json','decision_difference.json','score_report.json','tool_code_sha256.json'}
 EXAM_ISSUE_ALLOW=BASE_ALLOW|{'common_facts.json','financial_coverage.json'}
 EXAM_SUPPLEMENT_ALLOW=BASE_ALLOW|{'common_supplement.json'}
+EXAM_BATCH_ALLOW={
+ 'batch_facts':BASE_ALLOW|{'facts.zip'},
+ 'batch_score':BASE_ALLOW|{'scores.zip'},
+ 'batch_evidence':BASE_ALLOW|{'evidence.json'},
+}
 EXAM_ROOT='1F3GAU_d0cV1KKFEFcVz8ma3LNK8UXmOT'
 ACTIVE_ROOT_OVERRIDE=None
 MAX_ARCHIVE=8_000_000
@@ -133,9 +138,16 @@ def process(item):
  with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as t:
   names=t.getnames();members=set(names)-{'handoff_manifest.json'}
   assert all(x.isfile() for x in t.getmembers())
-  assert len(names)==len(set(names)) and members in (BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW,D04_ALLOW,D04_ALLOW_BASE,EXAM_SCORE_ALLOW,EXAM_ISSUE_ALLOW,EXAM_SUPPLEMENT_ALLOW)
+  exam_packet=(members in (EXAM_SCORE_ALLOW,EXAM_ISSUE_ALLOW,EXAM_SUPPLEMENT_ALLOW)
+               or members in EXAM_BATCH_ALLOW.values())
+  assert len(names)==len(set(names)) and (exam_packet or members in (
+   BASE_ALLOW,ADDENDUM_ALLOW,GENERIC_ALLOW,AVAIL_ALLOW,D04_ALLOW,D04_ALLOW_BASE))
   descriptor=json.load(t.extractfile('handoff_manifest.json'))
-  if members in (EXAM_SCORE_ALLOW,EXAM_ISSUE_ALLOW,EXAM_SUPPLEMENT_ALLOW):
+  if members in EXAM_BATCH_ALLOW.values():
+   batch_phase=next(phase for phase,files in EXAM_BATCH_ALLOW.items() if files==members)
+   assert re.fullmatch(r'exam_20\d{6}_[0-9a-f]{20}_BATCH-[A-Z0-9-]{4,45}_'+batch_phase,
+                       descriptor['drive_study_folder'])
+  if exam_packet:
    assert descriptor.get('schema')=='EXAM_AUTOMATION_SYNC_V0.1.1'
    assert re.fullmatch(r'exam_20\d{6}_[0-9a-f]{20}',descriptor['package_version'])
    assert descriptor.get('access_class')=='reviewer_only'
