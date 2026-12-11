@@ -277,7 +277,18 @@ def traceback_chain(error):
   tb=tb.tb_next
 
 def main():
- check_config();pending=ordered_packets(json.loads(ssh('LIST'))['packets'])[:12];out=[];started=time.monotonic()
+ check_config()
+ # Scope this maintenance branch to the five approved #239 packet hashes.
+ approved={
+  '41a1e293161fcfe820acebb502512dc8647e23a9ec71938c068e27543fa14fae',
+  '5c82b8bcc16288fb23387da3b04fa3a16a8795029c57780d83b4e4b549c0aa6e',
+  '14c62bb8c80b5f631e7bb81a72e9228ffdcf6275ab131aaa0c8822dc55282298',
+  '2d2c99d6f3dfaec4fd4aad8a286b90dd0520aa0c9272085b5137e9e11267d61c',
+  '0d651190718ab26e4edee43c7f46b2ed26c9118215df74b080c4bef990846bde',
+ }
+ pending=[item for item in json.loads(ssh('LIST'))['packets']
+          if hash_bytes(item['packet_id'].encode()) in approved]
+ out=[];started=time.monotonic()
  for item in pending:
   if time.monotonic()-started>480:break
   print(json.dumps({'packet_id':item['packet_id'],'publication_state':'STARTED','package_version':item['package_version']}),flush=True)
